@@ -1,0 +1,6 @@
+# Preserve the cloud runtime's compatible PyTorch/CUDA build (torch >= 2.6).
+# The handwritten attention adapter follows this exact Transformers version.
+transformers==4.57.1
+safetensors>=0.4.3
+datasets>=3.0,<5
+huggingface-hub>=0.34,<1
