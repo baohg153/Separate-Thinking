@@ -201,12 +201,12 @@ class MultiGPU:
         while True:
             self._checkpoint()
             now = time.perf_counter()
-            if now - last_print >= 10:
+            if self.config.log_interval is not None and now - last_print >= self.config.log_interval:
                 print(self._progress_line(self.report["workers"]), flush=True)
                 last_print = now
             if all(worker["process"].poll() is not None for worker in self.workers):
                 break
-            time.sleep(1)
+            time.sleep(min(1, self.config.log_interval) if self.config.log_interval is not None else 1)
         self._checkpoint()
         for worker in self.workers:
             code = worker["process"].poll()

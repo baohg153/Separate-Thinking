@@ -523,11 +523,13 @@ class separateThinking(Thinking):
         positions = key_positions.to(device=scores.device, dtype=torch.long)
         if positions.ndim == 1:
             positions = positions[None]
+
         num_groups = int(positions.max().item()) + 1 if num_groups is None else num_groups
         index = positions[:, None, None, :].expand_as(scores)
         shape = (*scores.shape[:-1], num_groups)
         maximum = scores.new_full(shape, float("-inf"))
         maximum.scatter_reduce_(-1, index, scores, reduce="amax", include_self=True)
+        
         # Center before dividing: tiny t cannot overflow the exponent. Avoid -inf-(-inf).
         centered = torch.where(
             torch.isfinite(scores), scores - maximum.gather(-1, index), float("-inf")

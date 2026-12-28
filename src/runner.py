@@ -1,5 +1,6 @@
 """Notebook settings and the single-GPU benchmark loop."""
 
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -31,6 +32,7 @@ class ExperimentConfig:
     indices: list[int] = field(default_factory=list)
     batch_size: int = 1  # Questions sharing one batched forward at each decode step.
     num_gpus: int = 1  # Positive integer; independent dataset shard per GPU.
+    log_interval: float | None = 10.0  # Seconds between progress updates; None disables them.
     max_reasoning_tokens: int = 512
     max_answer_tokens: int = 256
     top_k: int | None = 2
@@ -75,6 +77,12 @@ class ExperimentConfig:
 
     def validate(self):
         """Reject invalid settings before loading data or model weights."""
+        if self.log_interval is not None and (
+            type(self.log_interval) not in (int, float)
+            or not math.isfinite(self.log_interval)
+            or self.log_interval <= 0
+        ):
+            raise ValueError("log_interval must be None or finite and positive")
         if type(self.num_gpus) is not int or self.num_gpus < 1:
             raise ValueError("num_gpus must be a positive integer")
         if self.num_gpus > 1 and self.device == "cpu":
@@ -187,8 +195,10 @@ def _infer_batch(model, tokenizer, samples, config, on_result, *, benchmark, sta
     def progress(phase, outputs, force=False):
         """Print the current batch generation counts."""
         nonlocal last_progress
+        if config.log_interval is None:
+            return
         now = time.perf_counter()
-        if force or now - last_progress >= 10:
+        if force or now - last_progress >= config.log_interval:
             print(
                 f"  Batch {phase}: {now - started:.0f}s | finished {len(recorded)}/{len(samples)} | "
                 f"CoT steps max={max(len(r.reasoning_ids) for r in outputs)} | "
