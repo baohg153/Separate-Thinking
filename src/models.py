@@ -5,6 +5,7 @@ from pathlib import Path
 import torch
 import transformers
 from torch import nn
+from safetensors import SafetensorError
 from transformers import AutoTokenizer, LlamaForCausalLM, Qwen3ForCausalLM
 from transformers.models.llama.modeling_llama import apply_rotary_pos_emb as llama_rope
 from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb as qwen_rope
@@ -14,6 +15,7 @@ QWEN_MODELS = (
     "Qwen/Qwen3-1.7B",
     "Qwen/Qwen3-4B",
     "Qwen/Qwen3-8B",
+    "Qwen/Qwen3-32B",
     "amd/ReasonLite-0.6B-Turbo",
 )
 LLAMA_MODELS = (
@@ -88,9 +90,19 @@ class Model:
         )
 
         tokenizer = AutoTokenizer.from_pretrained(model_id, **args)
-        model = cls.weights_class.from_pretrained(
-            model_id, dtype=dtype, attn_implementation="eager", use_safetensors=True, **args
-        ).to(device)
+        # Retry corrupt cached weights once, while preserving explicit offline mode.
+        for attempt in range(2):
+            try:
+                model = cls.weights_class.from_pretrained(
+                    model_id, dtype=dtype, attn_implementation="eager", use_safetensors=True, **args
+                )
+                break
+            except SafetensorError:
+                if local_files_only or attempt:
+                    raise
+                print(f"Corrupt safetensors cache for {model_id}; downloading weights again...", flush=True)
+                args["force_download"] = True
+        model = model.to(device)
 
         if model_id == "amd/ReasonLite-0.6B-Turbo" and dtype == torch.float16:
             enable_reasonlite_fp16(model)

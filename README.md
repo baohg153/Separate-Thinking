@@ -4,6 +4,7 @@
 
 ```text
 Separate-Thinking/
+├── run_benchmark.py        # Chạy benchmark qua command line
 ├── benchmark_server.ipynb  # Chạy benchmark trên server GPU
 ├── benchmark_colab.ipynb   # Chạy benchmark trên Colab
 ├── analyses.ipynb          # Thử một câu, xem xác suất và attention
@@ -23,53 +24,57 @@ Separate-Thinking/
 ```
 
 ## How to run:
+1. Clone project và vào thư mục source:
 
-1. Đưa project lên server, mở `benchmark_server.ipynb` bằng kernel Python có
-   PyTorch/CUDA tương thích và được cấp GPU.
-2. Đặt `PROJECT_ROOT` tới thư mục chứa `src/` và `requirements.txt`.
-   Giữ `None` nếu notebook tự tìm đúng project.
-3. Chạy cell cài dependencies một lần. Restart kernel sau khi cài, rồi chạy lại
-   từ đầu và bỏ qua cell cài đặt. Cell tiếp theo sẽ kiểm tra GPU và package.
-4. Chỉnh `ExperimentConfig` và chạy các cell còn lại theo thứ tự.
+```bash
+git clone https://github.com/baohg153/Separate-Thinking.git
+cd Separate-Thinking
+```
 
-Các biến trong `ExperimentConfig` cần chỉnh:
-- `model`: tên model Hugging Face, ví dụ `Qwen/Qwen3-1.7B`.
-- `benchmark`: `gsm8k`, `aime24`, `aime25` hoặc `gpqa`.
-- `subset_option`: `"start_end"` chạy `[start, end)`; `"list"` chạy đúng `indices`.
-  Index tính từ 0; `end=None` chạy tới hết dataset.
-- `mode`: `normal` (sampling CoT), `greedy` (argmax CoT), `soft` hoặc `separate`.
-- `answer_decode`: `"sampling"` hoặc `"greedy"`, độc lập với chế độ CoT.
-- `batch_size`: số câu trong một batch trên mỗi GPU.
-- `num_gpus`: số GPU sử dụng; mỗi GPU giữ một model và xử lý một phần dataset.
-- `device`, `dtype`: thường dùng `"cuda"`; precision chọn `auto`, `float16`,
-  `bfloat16` hoặc `float32` tùy GPU.
-- `max_reasoning_tokens`, `max_answer_tokens`: giới hạn bước CoT và token answer.
-- `top_k`, `top_p`: lấy top-k, chuẩn hóa rồi lọc top-p;
-  `top_k=None` bỏ giới hạn top-k. `temperature` điều chỉnh phân phối decoding.
-- `separate_decision`: `"prob"` mở nhóm khi xác suất top-1
-  `<= separate_prob_threshold`; `"entropy"` mở nhóm khi entropy top-k chuẩn hóa
-  `>= entropy_threshold` (ngưỡng trong `[0,1]`).
-- `sharp_t`: `1` giữ attention gốc; dưới `1` làm attention sắc hơn trong từng nhóm.
-- `LOGIN_HF=True`: đăng nhập khi chạy GPQA; chọn tập bằng `gpqa_subset`.
-  `local_files_only=True` chỉ dùng model/tokenizer đã tải sẵn.
+2. Dùng môi trường Python đã có PyTorch >= 2.6 với CUDA tương thích, GPU hỗ trợ
+   BF16, rồi cài dependencies:
 
-Trong đó, để tinh chỉnh phương pháp separate thì cần tinh thỉnh parameter: `sharp_t`, `separate_decision`, `separate_prob_threshold`, `entropy_threshold`.
+```bash
+python -m pip install -r requirements.txt
+```
 
-**Giá trị của một số parameter:**
-| Parameter | Values |
-|---|---|
-| `model` | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-1.7B`, `Qwen/Qwen3-4B`, `Qwen/Qwen3-8B`, `amd/ReasonLite-0.6B-Turbo`, `deepseek-ai/DeepSeek-R1-Distill-Llama-8B` |
-| `benchmark` | `gsm8k`, `aime24`, `aime25`, `gpqa` |
-| `subset_option` | `start_end`, `list` |
-| `mode` | `normal`, `greedy`, `soft`, `seperate` |
-| `answer_decode` | `sampling`, `greedy` |
-| `device` | `auto`, `cuda`, `cpu` |
-| `dtype` | `auto`, `float16`, `bfloat16`, `float32` |
-| `seperate_decision` | `prob`, `entropy` |
+3. Chạy benchmark, ví dụ:
 
-`OUTPUT_DIR` chọn nơi lưu kết quả. Chạy mới: `OUTPUT_PATH=None`, `RESUME=False`.
-Chạy tiếp: đặt `OUTPUT_PATH` tới JSON cũ và `RESUME=True`, giữ nguyên cấu hình
-và source; nếu dùng nhiều GPU, giữ cả thư mục checkpoint worker.
+```bash
+python run_benchmark.py --model qwen1.7 --benchmark aime25 --mode separate
+```
 
-Mỗi câu hoàn thành được in log và lưu JSON. Cuối lượt chạy có accuracy,
-thời gian và thống kê FLOPs.
+Ví dụ có tùy chỉnh và lưu candidates:
+
+```bash
+python run_benchmark.py --model qwen8 --benchmark math500 --mode separate \
+  --k 5 --entropy_t 0.8 --sharp_t 0.7 --batch 2 --seed 42
+```
+
+Các cờ đều tùy chọn; giá trị mặc định:
+
+- `--model qwen1.7`: `qwen1.7`, `qwen8`, `qwen32`, `llama8` tương ứng Qwen3-1.7B,
+  Qwen3-8B, Qwen3-32B và DeepSeek-R1-Distill-Llama-8B.
+- `--benchmark aime25`: `aime24`, `aime25`, `gpqa`, `gsm8k`, `math500`.
+  `gpqa` dùng bản public `fingertap/GPQA-Diamond` (test, 198 câu), không cần token. Thứ tự lựa chọn được giữ nguyên.
+- `--mode separate`: `greedy`, `normal`, `soft`, `separate`.
+- `--reasoning_steps 32768`, `--answer_steps 4096`: giới hạn CoT và answer;
+  ngân sách slot/context của pipeline vẫn có thể đóng CoT sớm hơn.
+- `--k 5`: tham số top-k của pipeline, dùng cho candidates và lọc sampling.
+- `--entropy_t 0.8`: ngưỡng entropy top-k chuẩn hóa trong `[0,1]` để mở nhóm separate.
+- `--sharp_t 1`: độ sắc attention trong từng nhóm; phải >0, dưới 1 làm sắc hơn.
+- `--batch 1`: số câu trong một tensor batch.
+- `--seed`: bỏ qua để sinh seed ngẫu nhiên và lưu seed thực tế vào JSON;
+  truyền số nguyên trong `[0, 2**63)` để dùng seed cố định.
+- `--save_candidates`: thêm cờ để lưu candidates; bỏ qua là `False`, không cần nhập `True`.
+
+CLI chạy toàn bộ benchmark trên **một GPU**, dùng
+`dtype="bfloat16"`, `separate_decision="entropy"`, `fusion=False`.
+
+Mỗi lần chạy tạo JSON mới trong `results/` cạnh `run_benchmark.py`, lưu cấu hình,
+seed, kết quả từng câu, accuracy, thời gian và FLOPs. Log từng câu được in khi hoàn thành.
+Xem các cờ bằng:
+
+```bash
+python run_benchmark.py --help
+```

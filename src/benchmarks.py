@@ -1,6 +1,5 @@
 """Benchmark loading, prompts and deterministic final-answer parsing."""
 
-import random
 import re
 from fractions import Fraction
 
@@ -8,7 +7,9 @@ BENCHMARKS = {
     "gsm8k": ("openai/gsm8k", "main", "test"),
     "aime24": ("HuggingFaceH4/aime_2024", "default", "train"),
     "aime25": ("MathArena/aime_2025", "default", "train"),
-    "gpqa": ("Idavidrein/gpqa", "gpqa_diamond", "train"),
+    "math500": ("HuggingFaceH4/MATH-500", "default", "test"),
+    "gpqa": ("fingertap/GPQA-Diamond", "default", "test"),
+    "gpqa_diamond": ("fingertap/GPQA-Diamond", "default", "test"),
 }
 
 
@@ -20,13 +21,18 @@ class Benchmark:
         if name not in BENCHMARKS:
             raise ValueError(f"Choose benchmark from {tuple(BENCHMARKS)}")
         self.name, self.seed, self.revision = name, seed, revision
-        self.gpqa_subset = gpqa_subset
+        self.gpqa_subset = "gpqa_diamond" if name == "gpqa_diamond" else gpqa_subset
         self.source = BENCHMARKS[name]
 
     @classmethod
     def create(cls, name, **kwargs):
         """Create the parser for the selected benchmark."""
-        return (GPQA_Benchmark if name == "gpqa" else cls)(name, **kwargs)
+        parsers = {
+            "gpqa": GPQA_Benchmark,
+            "gpqa_diamond": GPQA_Benchmark,
+            "math500": MATH500_Benchmark,
+        }
+        return parsers.get(name, cls)(name, **kwargs)
 
     @staticmethod
     def _last_box(text):
@@ -82,6 +88,10 @@ class Benchmark:
         except (ValueError, ZeroDivisionError):
             return None
 
+    def is_correct(self, predicted, gold):
+        """Compare a parsed answer with the reference answer."""
+        return predicted is not None and predicted == gold
+
     def normalize_row(self, row, index):
         """Prepare one numeric question and its reference answer."""
         benchmark = self.name
@@ -115,7 +125,6 @@ class Benchmark:
         """Load selected benchmark questions and their metadata."""
         benchmark = self.name
         dataset_id, subset, split = self.source
-        subset = self.gpqa_subset if benchmark == "gpqa" else subset
         revision = self.revision
         dataset = self._load_dataset()
         # Select by original dataset index, retaining the user's explicit ordering.
@@ -153,10 +162,56 @@ class Benchmark:
             "end": end,
             "prompt_version": "zero_shot_final_answer_v1",
         }
+        if benchmark in {"gpqa", "gpqa_diamond"}:
+            metadata["prompt_version"] = "gpqa_diamond_public_fixed_choices_v1"
+        if benchmark == "math500":
+            metadata.update(
+                prompt_version="zero_shot_math500_boxed_v1",
+                answer_grader=f"math-verify=={self.grader_version}",
+            )
         metadata["subset_option"] = subset_option
         if subset_option == "list":
             metadata["indices"] = list(selected)
         return rows, metadata
+
+
+class MATH500_Benchmark(Benchmark):
+    """Load MATH500 and compare mathematical answers by equivalence."""
+
+    def __init__(self, *args, **kwargs):
+        """Prepare the math grader before loading model weights."""
+        super().__init__(*args, **kwargs)
+        from importlib.metadata import version
+        from math_verify import LatexExtractionConfig, parse, verify
+
+        self.parse, self.verify = parse, verify
+        self.extraction = [LatexExtractionConfig()]
+        self.grader_version = version("math-verify")
+
+    def extract_answer(self, text):
+        """Keep the final number or mathematical expression as JSON text."""
+        return super().extract_answer(text) or self._answer_text(text)
+
+    def normalize_row(self, row, index):
+        """Ask for a boxed mathematical answer, including nonnumeric answers."""
+        example = super().normalize_row(row, index)
+        example["prompt"] = example["question"] + (
+            "\n\nEnd your final response with 'Final answer:' followed by "
+            r"only your answer in \boxed{...}."
+        )
+        return example
+
+    def is_correct(self, predicted, gold):
+        """Check exact matches or equivalent mathematical expressions."""
+        if not predicted:
+            return False
+        if predicted == gold:
+            return True
+        # Parse only the extracted final answers, never the reasoning trace.
+        options = dict(extraction_config=self.extraction, fallback_mode="no_fallback")
+        reference = self.parse(f"${gold}$", **options)
+        answer = self.parse(f"${predicted}$", **options)
+        return bool(reference and answer and self.verify(reference, answer))
 
 
 class GPQA_Benchmark(Benchmark):
@@ -169,33 +224,28 @@ class GPQA_Benchmark(Benchmark):
         return match[1].upper() if match else None
 
     def normalize_row(self, row, index):
-        """Prepare a GPQA question with shuffled answer choices."""
-        seed = self.seed
-        question = row["Question"].strip()
-        options = [(row["Correct Answer"].strip(), True)]
-        options += [(row[f"Incorrect Answer {i}"].strip(), False) for i in range(1, 4)]
-        random.Random(seed + index).shuffle(options)
-        choices = {letter: option[0] for letter, option in zip("ABCD", options)}
-        gold = next(letter for letter, option in zip("ABCD", options) if option[1])
-        prompt = question + "\n\n" + "\n".join(f"{k}. {v}" for k, v in choices.items())
-        prompt += "\n\nEnd your final response with 'Final answer:' followed by exactly one letter: A, B, C or D."
+        """Keep the public dataset's question, choices and answer order."""
+        question = row["question"].strip()  # Answer choices are already in the question.
+        gold = self.extract_answer(row["answer"])
+        if not question or gold is None:
+            raise ValueError(f"Invalid GPQA-Diamond row at dataset index {index}")
+        prompt = question + (
+            "\n\nEnd your final response with 'Final answer:' followed by "
+            "exactly one letter: A, B, C or D."
+        )
         return {
             "index": index,
             "question": question,
             "prompt": prompt,
-            "choices": choices,
+            "choices": None,
             "gold_answer": gold,
         }
 
     def _load_dataset(self):
-        """Load the gated GPQA dataset."""
+        """Load public GPQA-Diamond without a Hugging Face token."""
         from datasets import load_dataset
-        from huggingface_hub import hf_hub_download
 
-        if self.gpqa_subset not in {"gpqa_diamond", "gpqa_main", "gpqa_extended"}:
-            raise ValueError("Unknown GPQA subset")
-        dataset_id, _, split = self.source
-        csv = hf_hub_download(
-            dataset_id, f"{self.gpqa_subset}.csv", repo_type="dataset", revision=self.revision
-        )
-        return load_dataset("csv", data_files={split: csv}, split=split)
+        if self.gpqa_subset != "gpqa_diamond":
+            raise ValueError("The public source supports only gpqa_diamond")
+        dataset_id, subset, split = self.source
+        return load_dataset(dataset_id, subset, split=split, revision=self.revision, token=False)

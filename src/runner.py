@@ -32,7 +32,7 @@ class ExperimentConfig:
     indices: list[int] = field(default_factory=list)
     batch_size: int = 1  # Questions sharing one batched forward at each decode step.
     num_gpus: int = 1  # Positive integer; independent dataset shard per GPU.
-    log_interval: float | None = 10.0  # Seconds between progress updates; None disables them.
+    log_interval: float | None = None # Seconds between progress updates; None disables them.
     max_reasoning_tokens: int = 512
     max_answer_tokens: int = 256
     top_k: int | None = 2
@@ -184,7 +184,7 @@ def _infer_batch(model, tokenizer, samples, config, on_result, *, benchmark, sta
             correct=completed
             and not error
             and predicted is not None
-            and predicted == example["gold_answer"],
+            and benchmark.is_correct(predicted, example["gold_answer"]),
         )
         recorded.add(i)
         callback_started = time.perf_counter()

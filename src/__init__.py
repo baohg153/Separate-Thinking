@@ -1,7 +1,7 @@
 """Notebook API for the class-based thinking implementation."""
 
 from .batching import Batching
-from .benchmarks import Benchmark, GPQA_Benchmark
+from .benchmarks import Benchmark, GPQA_Benchmark, MATH500_Benchmark
 from .checkpoint import Checkpoint
 from .models import SUPPORTED_MODELS, LlamaModel, Model, QwenModel, load_model
 from .runner import ExperimentConfig, make_record, run_benchmark
@@ -32,6 +32,7 @@ __all__ = [
     # Benchmark
     "Benchmark",
     "GPQA_Benchmark",
+    "MATH500_Benchmark",
     # Running
     "Batching",
     "Checkpoint",
